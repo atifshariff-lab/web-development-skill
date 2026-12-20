@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowUpRight, Calendar as CalendarIcon } from 'lucide-react';
 import { computeReviewStreak } from '../lib/dataService';
+import { formatGoalStatus, formatReviewStatus } from '../lib/labels';
 import {
   addDaysToIsoDate,
   formatShortDate,
@@ -90,17 +91,17 @@ export function CalendarView({
   const statusText = (s: string) => {
     switch (s) {
       case 'completed':
-        return 'Completed';
+        return 'Finished';
       case 'draft':
-        return 'Draft Saved';
+        return 'In progress';
       case 'skipped':
         return 'Skipped';
       case 'current':
-        return 'Current Week (Pending)';
+        return 'This week';
       case 'upcoming':
-        return 'Upcoming Week';
+        return 'Up next';
       default:
-        return 'Missing Review';
+        return 'Not done yet';
     }
   };
 
@@ -125,10 +126,10 @@ export function CalendarView({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
-            Weekly Calendar
+            Past Weeks
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Review streak: <span className="font-mono tabular-nums font-semibold">{currentStreak} weeks</span> · Longest: <span className="font-mono tabular-nums font-semibold">{longestStreak} weeks</span> · Completed total: <span className="font-mono tabular-nums font-semibold">{reviews.filter((r) => r.status === 'completed').length}</span>
+            Streak: <span className="font-mono tabular-nums font-semibold">{currentStreak} weeks</span> · Best: <span className="font-mono tabular-nums font-semibold">{longestStreak} weeks</span> · Finished: <span className="font-mono tabular-nums font-semibold">{reviews.filter((r) => r.status === 'completed').length}</span>
           </p>
         </div>
 
@@ -251,12 +252,12 @@ export function CalendarView({
 
             {selectedReview ? (
               <div className="space-y-4 text-sm">
-                <div className="flex items-center gap-4 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                  <span>Status: {selectedReview.status}</span>
+                <div className="flex items-center gap-4 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                  <span>{formatReviewStatus(selectedReview.status)}</span>
                   <span>·</span>
                   <span>Rating: {selectedReview.weeklyRating}/10</span>
                   <span>·</span>
-                  <span>Productivity: {selectedReview.productivityScore}/100</span>
+                  <span>Score: {selectedReview.productivityScore}/100</span>
                 </div>
 
                 <div>
@@ -267,7 +268,7 @@ export function CalendarView({
                 </div>
 
                 <div>
-                  <div className="text-xs font-semibold text-slate-500">What slipped</div>
+                  <div className="text-xs font-semibold text-slate-500">What got in the way</div>
                   <p className="mt-1 text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
                     {selectedReview.slipped || 'No notes recorded.'}
                   </p>
@@ -282,7 +283,7 @@ export function CalendarView({
                       {selectedGoals.map((g) => (
                         <li key={g.id} className="flex items-center justify-between gap-2">
                           <span>{g.title}</span>
-                          <span className="font-mono text-slate-500">{g.status} ({g.progress}%)</span>
+                          <span className="text-slate-500 tabular-nums">{formatGoalStatus(g.status)} ({g.progress}%)</span>
                         </li>
                       ))}
                     </ul>

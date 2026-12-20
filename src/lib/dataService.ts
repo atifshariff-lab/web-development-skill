@@ -29,8 +29,9 @@ import type {
 } from '../shared/types';
 import { addDaysToIsoDate, getWeekBoundsForDate } from '../shared/weekUtils';
 
-function sanitizeId(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
+function sanitizeId(raw: string, fallback = 'item'): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
+  return cleaned || fallback;
 }
 
 function clampStringList(list: string[], maxItems: number, maxLen: number): string[] {
@@ -38,6 +39,72 @@ function clampStringList(list: string[], maxItems: number, maxLen: number): stri
     .map((s) => s.trim().slice(0, maxLen))
     .filter(Boolean)
     .slice(0, maxItems);
+}
+
+function isIsoDate(raw: string): boolean {
+  return typeof raw === 'string' && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(raw);
+}
+
+function isValidTimeHHMM(raw: string): boolean {
+  return typeof raw === 'string' && /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(raw);
+}
+
+function isMissingIndexError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  const message = (err as { message?: unknown }).message;
+  return (
+    code === 'failed-precondition' ||
+    (typeof message === 'string' && /requires an index/i.test(message))
+  );
+}
+
+function getComparableValue(raw: unknown): number | string {
+  if (typeof raw === 'string') return raw;
+  if (typeof raw === 'number') return raw;
+  if (raw && typeof raw === 'object') {
+    if (typeof (raw as { toMillis?: unknown }).toMillis === 'function') {
+      return (raw as { toMillis: () => number }).toMillis();
+    }
+    if (typeof (raw as { seconds?: unknown }).seconds === 'number') {
+      return (raw as { seconds: number }).seconds * 1000;
+    }
+  }
+  return 0;
+}
+
+async function listWithOrderFallback<T extends { id?: string }>(params: {
+  uid: string;
+  subcollection: string;
+  orderField: string;
+  direction: 'asc' | 'desc';
+  maxItems: number;
+}): Promise<T[]> {
+  const { uid, subcollection, orderField, direction, maxItems } = params;
+  const colRef = collection(db, 'users', uid, subcollection);
+  try {
+    const indexedQuery = query(
+      colRef,
+      where('userId', '==', uid),
+      orderBy(orderField, direction),
+      limit(maxItems),
+    );
+    const snap = await getDocs(indexedQuery);
+    return snap.docs.map((d) => ({ ...(d.data() as T), id: d.id }));
+  } catch (err) {
+    if (!isMissingIndexError(err)) throw err;
+    const fallbackQuery = query(colRef, where('userId', '==', uid));
+    const snap = await getDocs(fallbackQuery);
+    const items = snap.docs.map((d) => ({ ...(d.data() as T), id: d.id }));
+    items.sort((a, b) => {
+      const av = getComparableValue((a as Record<string, unknown>)[orderField]);
+      const bv = getComparableValue((b as Record<string, unknown>)[orderField]);
+      if (av === bv) return 0;
+      const cmp = av < bv ? -1 : 1;
+      return direction === 'asc' ? cmp : -cmp;
+    });
+    return items.slice(0, maxItems);
+  }
 }
 
 async function requireAuthenticatedUser(expectedUid: string) {
@@ -70,21 +137,32 @@ export async function createOrEnsureUserProfile(params: {
   email: string;
   displayName: string;
   photoURL?: string;
+  skipExistenceCheck?: boolean;
 }): Promise<UserProfile> {
-  const existing = await getUserProfile(params.uid);
-  if (existing) return existing;
+  await requireAuthenticatedUser(params.uid);
+  if (!params.skipExistenceCheck) {
+    const existing = await getUserProfile(params.uid);
+    if (existing) return existing;
+  }
 
   const detectedTz =
     typeof Intl !== 'undefined'
       ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
       : 'UTC';
 
+  const cleanEmail = (params.email || '').trim().slice(0, 254);
+  const cleanDisplayName = (
+    (params.displayName || '').trim() ||
+    cleanEmail.split('@')[0] ||
+    'Member'
+  ).slice(0, 120);
+
   const profileData: UserProfile = {
     uid: params.uid,
-    email: params.email.slice(0, 254),
-    displayName: (params.displayName || params.email.split('@')[0] || 'Member').slice(0, 120),
-    photoURL: (params.photoURL || '').slice(0, 500),
-    timezone: detectedTz.slice(0, 80),
+    email: cleanEmail,
+    displayName: cleanDisplayName,
+    photoURL: (params.photoURL || '').trim().slice(0, 500),
+    timezone: (detectedTz.trim() || 'UTC').slice(0, 80),
     reminderDay: 'Sunday',
     reminderTime: '19:00',
     inAppNotifications: true,
@@ -102,6 +180,15 @@ export async function createOrEnsureUserProfile(params: {
     await setDoc(doc(db, 'users', params.uid), profileData);
     return profileData;
   } catch (err) {
+    // Handle concurrent creation races (e.g. React StrictMode double-mount or rapid auth events)
+    try {
+      const refetched = await getDoc(doc(db, 'users', params.uid));
+      if (refetched.exists()) {
+        return refetched.data() as UserProfile;
+      }
+    } catch {
+      // Fall through to report the original create error
+    }
     handleFirestoreError(err, OperationType.CREATE, `users/${params.uid}`);
   }
 }
@@ -113,15 +200,18 @@ export async function updateUserProfile(
   >,
 ): Promise<void> {
   const path = `users/${uid}`;
+  if (updates.reminderTime !== undefined && !isValidTimeHHMM(updates.reminderTime)) {
+    throw new Error('Reminder time must be in HH:MM 24-hour format.');
+  }
   await requireAuthenticatedUser(uid);
   try {
     const payload: Record<string, unknown> = {
       updatedAt: serverTimestamp(),
     };
-    if (updates.email !== undefined) payload.email = updates.email.slice(0, 254);
+    if (updates.email !== undefined) payload.email = updates.email.trim().slice(0, 254);
     if (updates.displayName !== undefined) payload.displayName = updates.displayName.trim().slice(0, 120) || 'Member';
-    if (updates.photoURL !== undefined) payload.photoURL = updates.photoURL.slice(0, 500);
-    if (updates.timezone !== undefined) payload.timezone = updates.timezone.slice(0, 80);
+    if (updates.photoURL !== undefined) payload.photoURL = updates.photoURL.trim().slice(0, 500);
+    if (updates.timezone !== undefined) payload.timezone = (updates.timezone.trim() || 'UTC').slice(0, 80);
     if (updates.reminderDay !== undefined) payload.reminderDay = updates.reminderDay;
     if (updates.reminderTime !== undefined) payload.reminderTime = updates.reminderTime;
     if (updates.inAppNotifications !== undefined) payload.inAppNotifications = updates.inAppNotifications;
@@ -146,14 +236,13 @@ export async function listWeeklyReviews(uid: string): Promise<WeeklyReview[]> {
   const path = `users/${uid}/weeklyReviews`;
   await requireAuthenticatedUser(uid);
   try {
-    const q = query(
-      collection(db, 'users', uid, 'weeklyReviews'),
-      where('userId', '==', uid),
-      orderBy('weekStart', 'desc'),
-      limit(104),
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ ...(d.data() as WeeklyReview), id: d.id }));
+    return await listWithOrderFallback<WeeklyReview>({
+      uid,
+      subcollection: 'weeklyReviews',
+      orderField: 'weekStart',
+      direction: 'desc',
+      maxItems: 104,
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -176,6 +265,9 @@ export async function saveWeeklyReview(
   review: Omit<WeeklyReview, 'id' | 'userId' | 'createdAt' | 'updatedAt'>,
 ): Promise<void> {
   const weekId = review.weekStart;
+  if (!isIsoDate(weekId)) {
+    throw new Error('Review week start date must be in YYYY-MM-DD format.');
+  }
   const path = `users/${uid}/weeklyReviews/${weekId}`;
   await requireAuthenticatedUser(uid);
   try {
@@ -183,7 +275,7 @@ export async function saveWeeklyReview(
     const cleanPayload = {
       userId: uid,
       weekStart: weekId,
-      weekEnd: review.weekEnd || addDaysToIsoDate(weekId, 6),
+      weekEnd: isIsoDate(review.weekEnd) ? review.weekEnd : addDaysToIsoDate(weekId, 6),
       status: review.status,
       wentWell: (review.wentWell || '').slice(0, 8000),
       achievements: clampStringList(review.achievements || [], 20, 300),
@@ -230,14 +322,13 @@ export async function listGoals(uid: string): Promise<Goal[]> {
   const path = `users/${uid}/goals`;
   await requireAuthenticatedUser(uid);
   try {
-    const q = query(
-      collection(db, 'users', uid, 'goals'),
-      where('userId', '==', uid),
-      orderBy('weekStart', 'desc'),
-      limit(200),
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ ...(d.data() as Goal), id: d.id }));
+    return await listWithOrderFallback<Goal>({
+      uid,
+      subcollection: 'goals',
+      orderField: 'weekStart',
+      direction: 'desc',
+      maxItems: 200,
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -250,6 +341,9 @@ export async function saveGoal(
   const cleanTitle = (goal.title || '').trim().slice(0, 200);
   if (!cleanTitle) {
     throw new Error('Goal title cannot be empty.');
+  }
+  if (!isIsoDate(goal.weekStart)) {
+    throw new Error('Goal week start date must be in YYYY-MM-DD format.');
   }
   const goalId = sanitizeId(goal.id || `goal_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
   const path = `users/${uid}/goals/${goalId}`;
@@ -266,7 +360,7 @@ export async function saveGoal(
       userId: uid,
       weekStart: goal.weekStart,
       slotIndex: typeof goal.slotIndex === 'number' ? Math.max(0, Math.min(20, goal.slotIndex)) : 0,
-      title: (goal.title || '').trim().slice(0, 200),
+      title: cleanTitle,
       description: (goal.description || '').slice(0, 2000),
       priority: goal.priority || 'medium',
       category: (goal.category || 'General').trim().slice(0, 60) || 'General',
@@ -276,8 +370,12 @@ export async function saveGoal(
       status: goal.status || 'pending',
       progress: Math.max(0, Math.min(100, Math.round(goal.progress || 0))),
       milestones: cleanMilestones,
-      ...(goal.carriedFromGoalId ? { carriedFromGoalId: sanitizeId(goal.carriedFromGoalId) } : {}),
-      ...(goal.carriedToWeekStart ? { carriedToWeekStart: goal.carriedToWeekStart.slice(0, 10) } : {}),
+      ...(goal.carriedFromGoalId?.trim()
+        ? { carriedFromGoalId: sanitizeId(goal.carriedFromGoalId.trim()) }
+        : {}),
+      ...(goal.carriedToWeekStart && isIsoDate(goal.carriedToWeekStart.trim())
+        ? { carriedToWeekStart: goal.carriedToWeekStart.trim() }
+        : {}),
       updatedAt: serverTimestamp(),
     };
 
@@ -312,11 +410,24 @@ export async function carryForwardGoal(
   targetWeekStart: string,
   editedFields?: { title?: string; description?: string; priority?: Goal['priority']; measurableTarget?: string },
 ): Promise<string> {
+  if (!isIsoDate(targetWeekStart)) {
+    throw new Error('Target week start date must be in YYYY-MM-DD format.');
+  }
+  const cleanTitle = (editedFields?.title ?? sourceGoal.title).trim().slice(0, 200);
+  if (!cleanTitle) {
+    throw new Error('Carried goal title cannot be empty.');
+  }
   await requireAuthenticatedUser(uid);
   const newGoalId = sanitizeId(`goal_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
   const batch = writeBatch(db);
   const sourceRef = doc(db, 'users', uid, 'goals', sourceGoal.id);
   const newRef = doc(db, 'users', uid, 'goals', newGoalId);
+
+  const cleanMilestones = (sourceGoal.milestones || []).slice(0, 15).map((m) => ({
+    id: sanitizeId(m.id || `m_${Math.random().toString(36).slice(2, 7)}`),
+    title: (m.title || '').slice(0, 200),
+    completed: Boolean(m.completed),
+  }));
 
   try {
     batch.update(sourceRef, {
@@ -328,18 +439,18 @@ export async function carryForwardGoal(
     batch.set(newRef, {
       userId: uid,
       weekStart: targetWeekStart,
-      slotIndex: sourceGoal.slotIndex ?? 0,
-      title: (editedFields?.title ?? sourceGoal.title).trim().slice(0, 200),
+      slotIndex: typeof sourceGoal.slotIndex === 'number' ? Math.max(0, Math.min(20, sourceGoal.slotIndex)) : 0,
+      title: cleanTitle,
       description: (editedFields?.description ?? sourceGoal.description ?? '').slice(0, 2000),
       priority: editedFields?.priority ?? sourceGoal.priority,
-      category: sourceGoal.category || 'General',
+      category: (sourceGoal.category || 'General').trim().slice(0, 60) || 'General',
       deadline: addDaysToIsoDate(targetWeekStart, 6),
       measurableTarget: (editedFields?.measurableTarget ?? sourceGoal.measurableTarget ?? '').slice(0, 300),
       longTermObjective: (sourceGoal.longTermObjective ?? '').slice(0, 200),
       status: 'pending',
-      progress: sourceGoal.progress < 100 ? sourceGoal.progress : 0,
-      milestones: sourceGoal.milestones || [],
-      carriedFromGoalId: sourceGoal.id,
+      progress: sourceGoal.progress < 100 ? Math.max(0, Math.min(100, Math.round(sourceGoal.progress))) : 0,
+      milestones: cleanMilestones,
+      carriedFromGoalId: sanitizeId(sourceGoal.id),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -421,14 +532,13 @@ export async function listHabitLogs(uid: string): Promise<HabitLog[]> {
   const path = `users/${uid}/habitLogs`;
   await requireAuthenticatedUser(uid);
   try {
-    const q = query(
-      collection(db, 'users', uid, 'habitLogs'),
-      where('userId', '==', uid),
-      orderBy('date', 'desc'),
-      limit(400),
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ ...(d.data() as HabitLog), id: d.id }));
+    return await listWithOrderFallback<HabitLog>({
+      uid,
+      subcollection: 'habitLogs',
+      orderField: 'date',
+      direction: 'desc',
+      maxItems: 400,
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -440,7 +550,11 @@ export async function toggleHabitLog(
   date: string,
   completed: boolean,
 ): Promise<void> {
-  const logId = sanitizeId(`${habitId}_${date}`);
+  if (!isIsoDate(date)) {
+    throw new Error('Habit log date must be in YYYY-MM-DD format.');
+  }
+  const cleanHabitId = sanitizeId(habitId);
+  const logId = sanitizeId(`${cleanHabitId}_${date}`);
   const path = `users/${uid}/habitLogs/${logId}`;
   await requireAuthenticatedUser(uid);
   try {
@@ -448,15 +562,15 @@ export async function toggleHabitLog(
     if (!existing.exists()) {
       await setDoc(doc(db, 'users', uid, 'habitLogs', logId), {
         userId: uid,
-        habitId,
+        habitId: cleanHabitId,
         date,
-        completed,
+        completed: Boolean(completed),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       await updateDoc(doc(db, 'users', uid, 'habitLogs', logId), {
-        completed,
+        completed: Boolean(completed),
         updatedAt: serverTimestamp(),
       });
     }
@@ -473,14 +587,13 @@ export async function listAiInsights(uid: string): Promise<AiWeeklyInsight[]> {
   const path = `users/${uid}/aiInsights`;
   await requireAuthenticatedUser(uid);
   try {
-    const q = query(
-      collection(db, 'users', uid, 'aiInsights'),
-      where('userId', '==', uid),
-      orderBy('weekStart', 'desc'),
-      limit(52),
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ ...(d.data() as AiWeeklyInsight), id: d.id }));
+    return await listWithOrderFallback<AiWeeklyInsight>({
+      uid,
+      subcollection: 'aiInsights',
+      orderField: 'weekStart',
+      direction: 'desc',
+      maxItems: 52,
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -491,6 +604,9 @@ export async function saveAiInsight(
   insight: Omit<AiWeeklyInsight, 'id' | 'userId' | 'createdAt' | 'updatedAt'>,
 ): Promise<void> {
   const weekId = insight.weekStart;
+  if (!isIsoDate(weekId)) {
+    throw new Error('Insight week start date must be in YYYY-MM-DD format.');
+  }
   const path = `users/${uid}/aiInsights/${weekId}`;
   await requireAuthenticatedUser(uid);
   try {
@@ -498,18 +614,22 @@ export async function saveAiInsight(
     const payload = {
       userId: uid,
       weekStart: weekId,
-      weeklySummary: (insight.weeklySummary || '').slice(0, 3000),
+      weeklySummary: (insight.weeklySummary || '').trim().slice(0, 3000) || 'Summary unavailable for this week.',
       achievements: clampStringList(insight.achievements || [], 15, 400),
       improvementAreas: clampStringList(insight.improvementAreas || [], 15, 400),
       recurringObstacles: clampStringList(insight.recurringObstacles || [], 15, 400),
-      productivityObservations: (insight.productivityObservations || '').slice(0, 2000),
-      goalAnalysis: (insight.goalAnalysis || '').slice(0, 2000),
-      habitObservations: (insight.habitObservations || '').slice(0, 2000),
-      unfinishedGoalReasons: (insight.unfinishedGoalReasons || '').slice(0, 2000),
+      productivityObservations:
+        (insight.productivityObservations || '').trim().slice(0, 2000) || 'No productivity observations recorded.',
+      goalAnalysis:
+        (insight.goalAnalysis || '').trim().slice(0, 2000) || 'No goal analysis recorded.',
+      habitObservations: (insight.habitObservations || '').trim().slice(0, 2000),
+      unfinishedGoalReasons: (insight.unfinishedGoalReasons || '').trim().slice(0, 2000),
       recommendations: clampStringList(insight.recommendations || [], 10, 500),
-      nextWeekStrategy: (insight.nextWeekStrategy || '').slice(0, 2000),
-      motivationalMessage: (insight.motivationalMessage || '').slice(0, 1000),
-      modelUsed: (insight.modelUsed || 'gemini-4-hydrogen').slice(0, 80),
+      nextWeekStrategy:
+        (insight.nextWeekStrategy || '').trim().slice(0, 2000) || 'Focus on your top three priorities next week.',
+      motivationalMessage:
+        (insight.motivationalMessage || '').trim().slice(0, 1000) || 'Keep building momentum one week at a time.',
+      modelUsed: (insight.modelUsed || '').trim().slice(0, 80) || 'gemini-4-hydrogen',
       updatedAt: serverTimestamp(),
     };
     if (!existing.exists()) {
@@ -529,14 +649,13 @@ export async function listCoachMessages(uid: string): Promise<CoachMessage[]> {
   const path = `users/${uid}/coachMessages`;
   await requireAuthenticatedUser(uid);
   try {
-    const q = query(
-      collection(db, 'users', uid, 'coachMessages'),
-      where('userId', '==', uid),
-      orderBy('createdAt', 'asc'),
-      limit(100),
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ ...(d.data() as CoachMessage), id: d.id }));
+    return await listWithOrderFallback<CoachMessage>({
+      uid,
+      subcollection: 'coachMessages',
+      orderField: 'createdAt',
+      direction: 'asc',
+      maxItems: 100,
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -576,14 +695,13 @@ export async function listNotifications(uid: string): Promise<NotificationItem[]
   const path = `users/${uid}/notifications`;
   await requireAuthenticatedUser(uid);
   try {
-    const q = query(
-      collection(db, 'users', uid, 'notifications'),
-      where('userId', '==', uid),
-      orderBy('createdAt', 'desc'),
-      limit(50),
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ ...(d.data() as NotificationItem), id: d.id }));
+    return await listWithOrderFallback<NotificationItem>({
+      uid,
+      subcollection: 'notifications',
+      orderField: 'createdAt',
+      direction: 'desc',
+      maxItems: 50,
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -592,26 +710,33 @@ export async function listNotifications(uid: string): Promise<NotificationItem[]
 export async function createNotificationIfMissing(
   uid: string,
   item: Omit<NotificationItem, 'userId' | 'createdAt' | 'updatedAt'>,
-): Promise<void> {
-  const notifId = sanitizeId(item.id);
+): Promise<boolean> {
+  if (!isIsoDate(item.weekStart)) {
+    throw new Error('Notification week start date must be in YYYY-MM-DD format.');
+  }
+  const notifId = sanitizeId(
+    item.id || `notif_${item.weekStart}_${item.type}`,
+    `notif_${Date.now()}`,
+  );
   const path = `users/${uid}/notifications/${notifId}`;
   await requireAuthenticatedUser(uid);
   try {
     const existing = await getDoc(doc(db, 'users', uid, 'notifications', notifId));
-    if (existing.exists()) return;
+    if (existing.exists()) return false;
     await setDoc(doc(db, 'users', uid, 'notifications', notifId), {
       userId: uid,
       weekStart: item.weekStart,
       type: item.type,
-      title: item.title.slice(0, 200),
-      message: item.message.slice(0, 1000),
+      title: (item.title.trim() || 'Weekly Review Reminder').slice(0, 200),
+      message: (item.message.trim() || 'Time for your weekly review.').slice(0, 1000),
       channel: item.channel,
       deliveryStatus: item.deliveryStatus,
       read: item.read,
-      retryCount: item.retryCount,
+      retryCount: Math.max(0, Math.min(10, Math.round(item.retryCount || 0))),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    return true;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
@@ -634,14 +759,13 @@ export async function listJournalEntries(uid: string): Promise<JournalEntry[]> {
   const path = `users/${uid}/journalEntries`;
   await requireAuthenticatedUser(uid);
   try {
-    const q = query(
-      collection(db, 'users', uid, 'journalEntries'),
-      where('userId', '==', uid),
-      orderBy('createdAt', 'desc'),
-      limit(60),
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ ...(d.data() as JournalEntry), id: d.id }));
+    return await listWithOrderFallback<JournalEntry>({
+      uid,
+      subcollection: 'journalEntries',
+      orderField: 'createdAt',
+      direction: 'desc',
+      maxItems: 60,
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -656,6 +780,9 @@ export async function addJournalEntry(
   const cleanContent = content.trim().slice(0, 4000);
   if (!cleanContent) {
     throw new Error('Journal entry cannot be empty.');
+  }
+  if (!isIsoDate(weekStart)) {
+    throw new Error('Journal week start date must be in YYYY-MM-DD format.');
   }
   await requireAuthenticatedUser(uid);
   const entryId = sanitizeId(`jrnl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
@@ -746,8 +873,14 @@ export async function evaluateAndAwardBadges(params: {
   for (const cand of candidates) {
     if (!existingKeys.has(cand.badgeKey)) {
       const badgeId = sanitizeId(cand.badgeKey);
+      const badgeRef = doc(db, 'users', uid, 'achievements', badgeId);
       try {
-        await setDoc(doc(db, 'users', uid, 'achievements', badgeId), {
+        const snap = await getDoc(badgeRef);
+        if (snap.exists()) {
+          newlyAwarded.push({ ...(snap.data() as AchievementBadge), id: snap.id });
+          continue;
+        }
+        await setDoc(badgeRef, {
           userId: uid,
           badgeKey: cand.badgeKey,
           title: cand.title,
@@ -774,6 +907,7 @@ export async function evaluateAndAwardBadges(params: {
 // ---------------------------------------------------------------------------
 
 export async function exportAllUserData(uid: string) {
+  await requireAuthenticatedUser(uid);
   const [profile, reviews, goals, habits, habitLogs, insights, coachMessages, journalEntries, achievements] =
     await Promise.all([
       getUserProfile(uid),
@@ -816,16 +950,27 @@ export async function deleteAllUserData(uid: string): Promise<void> {
   ];
 
   for (const sub of subcollections) {
-    const q = query(collection(db, 'users', uid, sub), where('userId', '==', uid), limit(200));
-    const snap = await getDocs(q);
-    if (!snap.empty) {
-      const batch = writeBatch(db);
-      snap.docs.forEach((d) => batch.delete(d.ref));
-      await batch.commit();
+    const path = `users/${uid}/${sub}`;
+    try {
+      while (true) {
+        const q = query(collection(db, 'users', uid, sub), where('userId', '==', uid), limit(200));
+        const snap = await getDocs(q);
+        if (snap.empty) break;
+        const batch = writeBatch(db);
+        snap.docs.forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+        if (snap.size < 200) break;
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
     }
   }
 
-  await deleteDoc(doc(db, 'users', uid));
+  try {
+    await deleteDoc(doc(db, 'users', uid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
+  }
 }
 
 export function computeReviewStreak(reviews: WeeklyReview[], timeZone: string): {

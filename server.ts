@@ -49,6 +49,13 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
+  app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({ error: 'Invalid JSON request body.' });
+      return;
+    }
+    next(err);
+  });
 
   // Start background Sunday reminder scheduler
   startBackgroundScheduler();
@@ -201,6 +208,10 @@ async function startServer() {
       localTime: `${String(bounds.localParts.hour).padStart(2, '0')}:${String(bounds.localParts.minute).padStart(2, '0')}`,
       localDay: bounds.localParts.weekdayName,
     });
+  });
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
   });
 
   if (process.env.NODE_ENV !== 'production') {

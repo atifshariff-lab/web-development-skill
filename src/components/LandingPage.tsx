@@ -174,10 +174,10 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
                 </div>
                 <div>
                   <div className="font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-slate-100">
-                    Mon–Sun
+                    Every Sunday
                   </div>
                   <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Timezone-safe cycles
+                    Timed to your timezone
                   </div>
                 </div>
               </div>
@@ -407,12 +407,12 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
               <div className="lg:col-span-7 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8">
                 <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
                   <div>
-                    <div className="text-xs text-slate-500">AI Weekly Analysis Output</div>
+                    <div className="text-xs text-slate-500">Your Weekly AI Summary</div>
                     <div className="font-display text-lg font-semibold mt-0.5">
-                      Structured JSON Brief
+                      Clear, Practical Takeaways
                     </div>
                   </div>
-                  <span className="text-xs font-mono text-slate-500">Schema Validated</span>
+                  <span className="text-xs text-slate-500">Based on your real notes</span>
                 </div>
 
                 <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-5 text-sm">

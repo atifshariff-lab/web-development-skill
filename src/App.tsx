@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthProvider, useAuth } from './lib/AuthContext';
 import { ThemeProvider, useTheme } from './lib/ThemeContext';
+import { ToastProvider } from './lib/ToastContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LandingPage } from './components/LandingPage';
 import { AuthModal, type AuthMode } from './components/AuthModal';
@@ -54,6 +55,8 @@ function WorkspaceApp() {
   );
 
   const [loadingData, setLoadingData] = useState(false);
+  const [workspaceLoadedUid, setWorkspaceLoadedUid] = useState<string | null>(null);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [reviews, setReviews] = useState<WeeklyReview[]>([]);
   const [goals, setGoals] = useState<Goal[]>([]);
   const [habits, setHabits] = useState<Habit[]>([]);
@@ -65,19 +68,28 @@ function WorkspaceApp() {
   const [badges, setBadges] = useState<AchievementBadge[]>([]);
 
   const uid = user && user.emailVerified ? user.uid : null;
+  const syncedWeekUidRef = useRef<string | null>(null);
+  const lastAutomationKeyRef = useRef<string | null>(null);
 
-  // Sync theme and default selected week to profile timezone once loaded
+  // Sync theme and default selected week to profile timezone once per signed-in user
   useEffect(() => {
     if (profile) {
       setTheme(profile.theme || 'light');
-      const bounds = getWeekBoundsForDate(new Date(), profile.timezone || 'UTC');
-      setSelectedWeekStart((prev) => prev || bounds.weekStart);
+      if (syncedWeekUidRef.current !== profile.uid) {
+        syncedWeekUidRef.current = profile.uid;
+        const bounds = getWeekBoundsForDate(new Date(), profile.timezone || 'UTC');
+        setSelectedWeekStart(bounds.weekStart);
+      }
+    } else {
+      syncedWeekUidRef.current = null;
+      lastAutomationKeyRef.current = null;
     }
-  }, [profile?.uid]);
+  }, [profile?.uid, profile?.timezone, profile?.theme, setTheme]);
 
   const loadWorkspaceData = useCallback(async () => {
     if (!uid) return;
     setLoadingData(true);
+    setWorkspaceError(null);
     try {
       const [rev, gls, hbs, logs, ins, msgs, notifs, jrnl, bdg] = await Promise.all([
         listWeeklyReviews(uid),
@@ -98,15 +110,24 @@ function WorkspaceApp() {
       setCoachMessages(msgs);
       setNotifications(notifs);
       setJournalEntries(jrnl);
+      setBadges(bdg);
+      setWorkspaceLoadedUid(uid);
 
-      const updatedBadges = await evaluateAndAwardBadges({
-        uid,
-        reviews: rev,
-        goals: gls,
-        habitLogs: logs,
-        existingBadges: bdg,
-      });
-      setBadges(updatedBadges);
+      try {
+        const updatedBadges = await evaluateAndAwardBadges({
+          uid,
+          reviews: rev,
+          goals: gls,
+          habitLogs: logs,
+          existingBadges: bdg,
+        });
+        setBadges(updatedBadges);
+      } catch (badgeErr) {
+        console.error('Failed to evaluate badges:', badgeErr);
+      }
+    } catch (err) {
+      console.error('Failed to load workspace data:', err);
+      setWorkspaceError(err instanceof Error ? err.message : 'Unable to load workspace data.');
     } finally {
       setLoadingData(false);
     }
@@ -150,7 +171,7 @@ function WorkspaceApp() {
       if (data.deliveries && data.deliveries.length > 0) {
         for (const d of data.deliveries) {
           const id = `${d.type}_${d.channel}_${d.weekStart}`;
-          await createNotificationIfMissing(uid, {
+          const created = await createNotificationIfMissing(uid, {
             id,
             weekStart: d.weekStart,
             type: d.type,
@@ -162,6 +183,7 @@ function WorkspaceApp() {
             retryCount: d.retryCount,
           });
           if (
+            created &&
             profile.browserNotifications &&
             typeof window !== 'undefined' &&
             'Notification' in window &&
@@ -181,14 +203,48 @@ function WorkspaceApp() {
   useEffect(() => {
     if (uid) {
       void loadWorkspaceData();
+    } else {
+      setReviews([]);
+      setGoals([]);
+      setHabits([]);
+      setHabitLogs([]);
+      setInsights([]);
+      setCoachMessages([]);
+      setNotifications([]);
+      setJournalEntries([]);
+      setBadges([]);
+      setWorkspaceLoadedUid(null);
+      setWorkspaceError(null);
     }
   }, [uid, loadWorkspaceData]);
 
   useEffect(() => {
-    if (uid && profile && !loadingData) {
-      void syncAutomationCheck();
+    if (uid && profile && workspaceLoadedUid === uid && !loadingData) {
+      const key = [
+        uid,
+        profile.timezone || 'UTC',
+        profile.reminderDay || 'Sunday',
+        profile.reminderTime || '19:00',
+        profile.emailNotifications,
+        profile.inAppNotifications,
+        profile.followUpReminder,
+      ].join('|');
+      if (lastAutomationKeyRef.current !== key) {
+        lastAutomationKeyRef.current = key;
+        void syncAutomationCheck();
+      }
     }
-  }, [uid, profile?.timezone, profile?.reminderDay, profile?.reminderTime]);
+  }, [
+    uid,
+    profile?.timezone,
+    profile?.reminderDay,
+    profile?.reminderTime,
+    profile?.emailNotifications,
+    profile?.inAppNotifications,
+    profile?.followUpReminder,
+    workspaceLoadedUid,
+    loadingData,
+  ]);
 
   const handleNavigate = (section: NavSection, weekStart?: string) => {
     if (weekStart) {
@@ -199,8 +255,12 @@ function WorkspaceApp() {
 
   const handleMarkNotificationRead = async (notifId: string) => {
     if (!uid) return;
-    await markNotificationRead(uid, notifId);
-    setNotifications((prev) => prev.map((n) => (n.id === notifId ? { ...n, read: true } : n)));
+    try {
+      await markNotificationRead(uid, notifId);
+      setNotifications((prev) => prev.map((n) => (n.id === notifId ? { ...n, read: true } : n)));
+    } catch (err) {
+      console.error('Failed to mark notification read:', err);
+    }
   };
 
   if (!authReady || (user && user.emailVerified && profileLoading && !profile)) {
@@ -269,6 +329,21 @@ function WorkspaceApp() {
       notifications={notifications}
       onMarkNotificationRead={handleMarkNotificationRead}
     >
+      {workspaceError && (
+        <div className="mb-6 p-4 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-red-700 dark:text-red-300 break-words">
+            Unable to sync some workspace records: {workspaceError}
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadWorkspaceData()}
+            className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold shrink-0"
+          >
+            Retry Sync
+          </button>
+        </div>
+      )}
+
       {activeSection === 'dashboard' && (
         <DashboardView
           uid={uid}
@@ -375,9 +450,11 @@ export default function App() {
   return (
     <ErrorBoundary>
       <ThemeProvider>
-        <AuthProvider>
-          <WorkspaceApp />
-        </AuthProvider>
+        <ToastProvider>
+          <AuthProvider>
+            <WorkspaceApp />
+          </AuthProvider>
+        </ToastProvider>
       </ThemeProvider>
     </ErrorBoundary>
   );

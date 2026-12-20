@@ -23,16 +23,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
 
+  const loadSeqRef = React.useRef(0);
+
   const loadProfile = useCallback(async (firebaseUser: User | null) => {
+    const seq = ++loadSeqRef.current;
     if (!firebaseUser || !firebaseUser.emailVerified) {
       setProfile(null);
       setProfileError(null);
+      setProfileLoading(false);
       return;
     }
     setProfileLoading(true);
     setProfileError(null);
     try {
       const existing = await getUserProfile(firebaseUser.uid);
+      if (seq !== loadSeqRef.current) return;
       if (existing) {
         setProfile(existing);
       } else {
@@ -41,14 +46,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           email: firebaseUser.email || '',
           displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Member',
           photoURL: firebaseUser.photoURL || '',
+          skipExistenceCheck: true,
         });
+        if (seq !== loadSeqRef.current) return;
         setProfile(created);
       }
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       console.error('Failed to load user profile:', err);
       setProfileError(err instanceof Error ? err.message : 'Unable to load workspace profile.');
     } finally {
-      setProfileLoading(false);
+      if (seq === loadSeqRef.current) {
+        setProfileLoading(false);
+      }
     }
   }, []);
 

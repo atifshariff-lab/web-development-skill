@@ -5,9 +5,12 @@ import {
   ChevronRight,
   Edit3,
   Plus,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { deleteHabit, saveHabit, toggleHabitLog } from '../lib/dataService';
+import { useToast } from '../lib/ToastContext';
+import { QUICK_HABIT_IDEAS } from '../lib/labels';
 import {
   addDaysToIsoDate,
   formatShortDate,
@@ -37,7 +40,6 @@ function computeHabitStreaks(habitId: string, logs: HabitLog[], todayIso: string
   );
   if (completedDates.size === 0) return { current: 0, longest: 0 };
 
-  // Current streak ending today or yesterday
   let cursor = completedDates.has(todayIso)
     ? todayIso
     : completedDates.has(addDaysToIsoDate(todayIso, -1))
@@ -49,7 +51,6 @@ function computeHabitStreaks(habitId: string, logs: HabitLog[], todayIso: string
     cursor = addDaysToIsoDate(cursor, -1);
   }
 
-  // Longest streak
   const sorted = Array.from(completedDates).sort();
   let longest = 0;
   let run = 0;
@@ -68,18 +69,27 @@ function computeHabitStreaks(habitId: string, logs: HabitLog[], todayIso: string
 }
 
 export function HabitsView({ uid, profile, habits, habitLogs, onRefresh }: HabitsViewProps) {
+  const { showToast } = useToast();
   const tz = profile.timezone || 'UTC';
   const currentBounds = getWeekBoundsForDate(new Date(), tz);
   const todayIso = getLocalDateTimeParts(new Date(), tz).isoDate;
 
   const [selectedWeekStart, setSelectedWeekStart] = useState(currentBounds.weekStart);
   const [showForm, setShowForm] = useState(false);
+  const [showIdeas, setShowIdeas] = useState(false);
   const [editingHabitId, setEditingHabitId] = useState<string | null>(null);
+
+  // One-line quick add
+  const [quickName, setQuickName] = useState('');
+  const [quickSaving, setQuickSaving] = useState(false);
+
+  // Full form states
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('Wellness');
   const [targetDaysPerWeek, setTargetDaysPerWeek] = useState(5);
   const [saving, setSaving] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const weekDays = getDaysInWeek(selectedWeekStart);
   const activeHabits = habits.filter((h) => !h.archived);
@@ -92,7 +102,6 @@ export function HabitsView({ uid, profile, habits, habitLogs, onRefresh }: Habit
     return map;
   }, [habitLogs]);
 
-  // Last 28 days for compact monthly heatmap
   const last28Days = useMemo(() => {
     return Array.from({ length: 28 }, (_, i) => addDaysToIsoDate(todayIso, i - 27));
   }, [todayIso]);
@@ -100,8 +109,7 @@ export function HabitsView({ uid, profile, habits, habitLogs, onRefresh }: Habit
   const weeklySummary = useMemo(() => {
     const totalTarget = activeHabits.reduce((sum, h) => sum + h.targetDaysPerWeek, 0);
     const totalDone = activeHabits.reduce(
-      (sum, h) =>
-        sum + weekDays.filter((d) => logLookup.get(`${h.id}_${d}`) === true).length,
+      (sum, h) => sum + weekDays.filter((d) => logLookup.get(`${h.id}_${d}`) === true).length,
       0,
     );
     const pct = totalTarget > 0 ? Math.min(100, Math.round((totalDone / totalTarget) * 100)) : 0;
@@ -117,11 +125,56 @@ export function HabitsView({ uid, profile, habits, habitLogs, onRefresh }: Habit
     setShowForm(false);
   };
 
+  const handleQuickAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickName.trim()) return;
+    setQuickSaving(true);
+    setActionError(null);
+    try {
+      const added = quickName.trim();
+      await saveHabit(uid, {
+        id: '',
+        name: added,
+        description: '',
+        category: 'Daily',
+        targetDaysPerWeek: 5,
+        archived: false,
+      });
+      setQuickName('');
+      await onRefresh();
+      showToast({ message: `Added habit "${added}"` });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not add habit.');
+    } finally {
+      setQuickSaving(false);
+    }
+  };
+
+  const handleAddIdea = async (idea: { name: string; category: string; targetDaysPerWeek: number }) => {
+    setActionError(null);
+    try {
+      await saveHabit(uid, {
+        id: '',
+        name: idea.name,
+        description: '',
+        category: idea.category,
+        targetDaysPerWeek: idea.targetDaysPerWeek,
+        archived: false,
+      });
+      await onRefresh();
+      showToast({ message: `Added "${idea.name}"` });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not add habit idea.');
+    }
+  };
+
   const handleSaveHabit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
     setSaving(true);
+    setActionError(null);
     try {
+      const wasEditing = Boolean(editingHabitId);
       await saveHabit(uid, {
         id: editingHabitId || '',
         name: name.trim(),
@@ -132,41 +185,227 @@ export function HabitsView({ uid, profile, habits, habitLogs, onRefresh }: Habit
       });
       resetForm();
       await onRefresh();
+      showToast({ message: wasEditing ? 'Habit updated!' : 'Habit added!' });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not save habit.');
     } finally {
       setSaving(false);
     }
   };
 
   const handleToggleDay = async (habitId: string, date: string) => {
-    const currentlyDone = logLookup.get(`${habitId}_${date}`) === true;
-    await toggleHabitLog(uid, habitId, date, !currentlyDone);
-    await onRefresh();
+    setActionError(null);
+    try {
+      const currentlyDone = logLookup.get(`${habitId}_${date}`) === true;
+      await toggleHabitLog(uid, habitId, date, !currentlyDone);
+      await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not update habit.');
+    }
+  };
+
+  const handleDeleteWithUndo = async (h: Habit) => {
+    setActionError(null);
+    const snapshot = { ...h };
+    try {
+      await deleteHabit(uid, h.id);
+      await onRefresh();
+      showToast({
+        message: `Removed "${snapshot.name}"`,
+        actionLabel: 'Undo',
+        onAction: async () => {
+          try {
+            await saveHabit(uid, {
+              id: snapshot.id,
+              name: snapshot.name,
+              description: snapshot.description || '',
+              category: snapshot.category || 'Daily',
+              targetDaysPerWeek: snapshot.targetDaysPerWeek,
+              archived: false,
+            });
+            await onRefresh();
+            showToast({ message: `Restored "${snapshot.name}"` });
+          } catch (restoreErr) {
+            setActionError(restoreErr instanceof Error ? restoreErr.message : 'Could not undo delete.');
+          }
+        },
+      });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not remove habit.');
+    }
   };
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
-            Habit Tracker
+            Daily Habits
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Track daily consistency, weekly targets, and streaks across your review cycle.
+            Tap any day&apos;s box to check off a habit. Small daily steps add up fast.
           </p>
         </div>
 
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          {activeHabits.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowIdeas((v) => !v)}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>{showIdeas ? 'Hide ideas' : 'Need ideas?'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (showForm && !editingHabitId) {
+                setShowForm(false);
+              } else {
+                resetForm();
+                setShowForm(true);
+              }
+            }}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+          >
+            <span>{showForm && !editingHabitId ? 'Hide full options' : 'Full options'}</span>
+          </button>
+        </div>
+      </div>
+
+      {actionError && (
+        <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-sm text-red-700 dark:text-red-300">
+          {actionError}
+        </div>
+      )}
+
+      {/* One-line Quick Add */}
+      <form
+        onSubmit={handleQuickAdd}
+        className="flex flex-col sm:flex-row gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3"
+      >
+        <input
+          type="text"
+          value={quickName}
+          onChange={(e) => setQuickName(e.target.value)}
+          placeholder="Type a daily habit (like Drink water) and press Enter..."
+          className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2 text-sm rounded-lg border border-transparent bg-slate-50 dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-blue-600"
+        />
         <button
-          type="button"
-          onClick={() => {
-            resetForm();
-            setShowForm(true);
-          }}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+          type="submit"
+          disabled={quickSaving || !quickName.trim()}
+          className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" />
-          <span>New Habit</span>
+          <span>{quickSaving ? 'Adding...' : 'Add Habit'}</span>
         </button>
-      </div>
+      </form>
+
+      {/* One-Click Habit Ideas */}
+      {(activeHabits.length === 0 || showIdeas) && (
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            One-click starter ideas — tap to add:
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {QUICK_HABIT_IDEAS.map((idea) => {
+              const exists = activeHabits.some((h) => h.name.toLowerCase() === idea.name.toLowerCase());
+              return (
+                <button
+                  key={idea.name}
+                  type="button"
+                  disabled={exists}
+                  onClick={() => handleAddIdea(idea)}
+                  className={`min-h-[40px] px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors ${
+                    exists
+                      ? 'border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 cursor-default'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {exists ? `Added: ${idea.name}` : `+ ${idea.name} (${idea.targetDaysPerWeek}d/wk)`}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Full Create / Edit Form */}
+      {showForm && (
+        <form
+          onSubmit={handleSaveHabit}
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4"
+        >
+          <h2 className="font-display text-lg font-semibold">
+            {editingHabitId ? 'Edit Habit' : 'Add Habit with Full Options'}
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium mb-1">Habit name</label>
+              <input
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Example: 20-minute walk"
+                className="w-full min-h-[40px] px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Area</label>
+              <input
+                type="text"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                placeholder="Health, Focus, Learning..."
+                className="w-full min-h-[40px] px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Days per week goal</label>
+              <select
+                value={targetDaysPerWeek}
+                onChange={(e) => setTargetDaysPerWeek(Number(e.target.value))}
+                className="w-full min-h-[40px] px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+              >
+                {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+                  <option key={d} value={d}>
+                    {d} day{d === 1 ? '' : 's'} a week
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1">Reminder note (optional)</label>
+            <input
+              type="text"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="When you plan to do it, e.g., Right after breakfast"
+              className="w-full min-h-[40px] px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={resetForm}
+              className="min-h-[40px] px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="min-h-[40px] px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white"
+            >
+              {saving ? 'Saving...' : editingHabitId ? 'Save Changes' : 'Save Habit'}
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Week Switcher & Summary */}
       <div className="flex flex-wrap items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
@@ -174,114 +413,45 @@ export function HabitsView({ uid, profile, habits, habitLogs, onRefresh }: Habit
           <button
             type="button"
             onClick={() => setSelectedWeekStart(addDaysToIsoDate(selectedWeekStart, -7))}
-            className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800"
+            aria-label="Previous week"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
-          <span className="text-sm font-semibold px-2">
+          <span className="text-sm font-semibold px-1 whitespace-nowrap">
             {formatWeekRange(selectedWeekStart)}
           </span>
           <button
             type="button"
             onClick={() => setSelectedWeekStart(addDaysToIsoDate(selectedWeekStart, 7))}
-            className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800"
+            aria-label="Next week"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={() => setSelectedWeekStart(currentBounds.weekStart)}
-            className="ml-2 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="min-h-[40px] ml-1 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
           >
             This Week
           </button>
         </div>
 
-        <div className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
-          Weekly Completion: <span className="font-semibold text-slate-900 dark:text-slate-100">{weeklySummary.pct}%</span> ({weeklySummary.totalDone}/{weeklySummary.totalTarget} logs)
+        <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+          This week:{' '}
+          <span className="font-semibold text-slate-900 dark:text-slate-100">
+            {weeklySummary.pct}%
+          </span>{' '}
+          ({weeklySummary.totalDone}/{weeklySummary.totalTarget} check-offs)
         </div>
       </div>
-
-      {/* Create / Edit Habit Form */}
-      {showForm && (
-        <form
-          onSubmit={handleSaveHabit}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4"
-        >
-          <h2 className="font-display text-lg font-semibold">
-            {editingHabitId ? 'Edit Habit' : 'Create Custom Habit'}
-          </h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-xs font-medium mb-1">Habit Name</label>
-              <input
-                type="text"
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g., 30-min Morning Walk"
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Category</label>
-              <input
-                type="text"
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                placeholder="Wellness, Focus, Learning..."
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Weekly Target (Days)</label>
-              <select
-                value={targetDaysPerWeek}
-                onChange={(e) => setTargetDaysPerWeek(Number(e.target.value))}
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-              >
-                {[1, 2, 3, 4, 5, 6, 7].map((d) => (
-                  <option key={d} value={d}>
-                    {d} days / week
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-          <div>
-            <label className="block text-xs font-medium mb-1">Description (Optional)</label>
-            <input
-              type="text"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Cue or habit trigger..."
-              className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-            />
-          </div>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={resetForm}
-              className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 text-white"
-            >
-              {saving ? 'Saving...' : editingHabitId ? 'Update Habit' : 'Save Habit'}
-            </button>
-          </div>
-        </form>
-      )}
 
       {/* Weekly Habit Matrix */}
       {activeHabits.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-800 rounded-xl p-10 text-center">
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            No habits created yet. Add your first daily habit to begin tracking weekly consistency.
+            No habits yet — type one above or tap any idea to get started.
           </p>
         </div>
       ) : (
@@ -297,7 +467,7 @@ export function HabitsView({ uid, profile, habits, habitLogs, onRefresh }: Habit
                   </th>
                 ))}
                 <th className="py-3.5 px-3 text-right font-medium">Week</th>
-                <th className="py-3.5 px-3 text-right font-medium">Streaks</th>
+                <th className="py-3.5 px-3 text-right font-medium">Streak</th>
                 <th className="py-3.5 px-4 text-right font-medium">Actions</th>
               </tr>
             </thead>
@@ -312,7 +482,7 @@ export function HabitsView({ uid, profile, habits, habitLogs, onRefresh }: Habit
                     <td className="py-3.5 px-4">
                       <div className="font-medium text-slate-900 dark:text-slate-100">{h.name}</div>
                       <div className="text-xs text-slate-500">
-                        {h.category} · Target {h.targetDaysPerWeek}d/wk
+                        {h.category} · {h.targetDaysPerWeek} days/wk
                       </div>
                     </td>
                     {weekDays.map((d) => {
@@ -323,7 +493,7 @@ export function HabitsView({ uid, profile, habits, habitLogs, onRefresh }: Habit
                             type="button"
                             onClick={() => handleToggleDay(h.id, d)}
                             aria-label={`Toggle ${h.name} on ${d}`}
-                            className={`w-8 h-8 rounded-lg inline-flex items-center justify-center border transition-colors ${
+                            className={`w-9 h-9 rounded-lg inline-flex items-center justify-center border transition-colors ${
                               done
                                 ? 'bg-emerald-600 border-emerald-600 text-white'
                                 : 'border-slate-200 dark:border-slate-700 hover:border-blue-500 text-transparent'
@@ -351,20 +521,18 @@ export function HabitsView({ uid, profile, habits, habitLogs, onRefresh }: Habit
                             setCategory(h.category);
                             setTargetDaysPerWeek(h.targetDaysPerWeek);
                             setShowForm(true);
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
                           }}
                           aria-label="Edit habit"
-                          className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
+                          className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
                         <button
                           type="button"
-                          onClick={async () => {
-                            await deleteHabit(uid, h.id);
-                            await onRefresh();
-                          }}
+                          onClick={() => handleDeleteWithUndo(h)}
                           aria-label="Delete habit"
-                          className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-red-600"
+                          className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-red-600"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -381,9 +549,9 @@ export function HabitsView({ uid, profile, habits, habitLogs, onRefresh }: Habit
       {/* 28-Day Calendar Visualization */}
       {activeHabits.length > 0 && (
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">
-          <h2 className="font-display text-lg font-semibold">28-Day Consistency Heatmap</h2>
-          <p className="mt-1 text-xs text-slate-500">
-            Daily aggregate completion intensity across all active habits.
+          <h2 className="font-display text-lg font-semibold">Last 28 days</h2>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Darker green means you checked off more habits that day.
           </p>
           <div className="mt-4 grid grid-cols-7 sm:grid-cols-14 gap-2">
             {last28Days.map((day) => {

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import {
   Area,
   AreaChart,
@@ -43,6 +44,7 @@ export function AnalyticsView({
   badges,
 }: AnalyticsViewProps) {
   const [horizon, setHorizon] = useState<Horizon>('quarterly');
+  const [showFormulas, setShowFormulas] = useState(false);
   const tz = profile.timezone || 'UTC';
   const todayIso = getLocalDateTimeParts(new Date(), tz).isoDate;
 
@@ -154,27 +156,27 @@ export function AnalyticsView({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
-            Productivity Analytics
+            Progress Charts
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Computed exclusively from your saved weekly reviews, goals, and daily habit logs.
+            See how your weeks, goals, and habits are trending over time.
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 self-start">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 self-start overflow-x-auto max-w-full">
           {(
             [
-              { id: '7d', label: '7-Day' },
-              { id: 'monthly', label: 'Monthly' },
-              { id: 'quarterly', label: 'Quarterly' },
-              { id: 'yearly', label: 'Yearly' },
+              { id: '7d', label: 'Last 7 days' },
+              { id: 'monthly', label: 'Last month' },
+              { id: 'quarterly', label: 'Last 3 months' },
+              { id: 'yearly', label: 'Last year' },
             ] as const
           ).map((item) => (
             <button
               key={item.id}
               type="button"
               onClick={() => setHorizon(item.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+              className={`min-h-[34px] px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 horizon === item.id
                   ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
                   : 'text-slate-600 dark:text-slate-400'
@@ -327,21 +329,34 @@ export function AnalyticsView({
       {/* Formula Documentation & Milestones */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">
-          <h2 className="font-display text-lg font-semibold">Metric Formulas</h2>
-          <div className="mt-3 space-y-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-            <p>
-              <strong className="text-slate-900 dark:text-slate-200">Productivity Score (0–100):</strong>{' '}
-              <code>(weeklyRating / 10 × 40) + ((completedGoals + 0.5 × inProgressGoals) / totalGoals × 35) + (habitCompletions / weeklyHabitTarget × 25)</code>.
-            </p>
-            <p>
-              <strong className="text-slate-900 dark:text-slate-200">Goal Completion Rate:</strong>{' '}
-              <code>completedGoals / totalGoals × 100</code> across the selected date horizon.
-            </p>
-            <p>
-              <strong className="text-slate-900 dark:text-slate-200">Review Completion Rate:</strong>{' '}
-              <code>completedReviews / totalReviewRecords × 100</code>.
-            </p>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowFormulas((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 text-left"
+          >
+            <h2 className="font-display text-lg font-semibold">How are these numbers calculated?</h2>
+            {showFormulas ? (
+              <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+            )}
+          </button>
+          {showFormulas && (
+            <div className="mt-4 space-y-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              <p>
+                <strong className="text-slate-900 dark:text-slate-200">Weekly Score (0–100):</strong>{' '}
+                Combines your self-rating (40%), finished goals (35%), and checked-off habits (25%).
+              </p>
+              <p>
+                <strong className="text-slate-900 dark:text-slate-200">Goals Done %:</strong>{' '}
+                Finished goals divided by total goals in this time range.
+              </p>
+              <p>
+                <strong className="text-slate-900 dark:text-slate-200">Check-Ins Done %:</strong>{' '}
+                Finished weekly check-ins divided by all check-in records in this time range.
+              </p>
+            </div>
+          )}
         </section>
 
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">

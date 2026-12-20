@@ -9,6 +9,7 @@ import {
 } from '../lib/dataService';
 import { useAuth } from '../lib/AuthContext';
 import { useTheme } from '../lib/ThemeContext';
+import { useToast } from '../lib/ToastContext';
 import { COMMON_TIMEZONES } from '../shared/weekUtils';
 import type { AiTone, ReminderDay, ThemePreference, UserProfile } from '../shared/types';
 
@@ -37,6 +38,7 @@ export function SettingsView({
 }: SettingsViewProps) {
   const { refreshProfile } = useAuth();
   const { setTheme } = useTheme();
+  const { showToast } = useToast();
 
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [photoURL, setPhotoURL] = useState(profile.photoURL || '');
@@ -59,16 +61,39 @@ export function SettingsView({
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
+    setDisplayName(profile.displayName);
+    setPhotoURL(profile.photoURL || '');
+    setTimezone(profile.timezone || 'UTC');
+    setReminderDay(profile.reminderDay || 'Sunday');
+    setReminderTime(profile.reminderTime || '19:00');
+    setInAppNotifications(profile.inAppNotifications);
+    setEmailNotifications(profile.emailNotifications);
+    setBrowserNotifications(profile.browserNotifications);
+    setFollowUpReminder(profile.followUpReminder);
+    setThemePref(profile.theme || 'light');
+    setAiEnabled(profile.aiEnabled);
+    setAiTone(profile.aiTone || 'analytical');
+  }, [profile.uid]);
+
+  useEffect(() => {
+    let active = true;
     authFetch(`/api/automation/status?timezone=${encodeURIComponent(timezone)}`)
-      .then((r) => r.json())
-      .then((d: { smtpConfigured?: boolean; localDay?: string; localTime?: string }) => {
+      .then(async (r) => {
+        if (!r.ok) return null;
+        return (await r.json()) as { smtpConfigured?: boolean; localDay?: string; localTime?: string };
+      })
+      .then((d) => {
+        if (!active || !d || !d.localDay || !d.localTime) return;
         setSmtpStatus(
           d.smtpConfigured
-            ? `SMTP Email Active · Local time: ${d.localDay} ${d.localTime}`
-            : `SMTP Email unconfigured (in-app & browser active) · Local time: ${d.localDay} ${d.localTime}`,
+            ? `Email reminders ready · Your local time: ${d.localDay} ${d.localTime}`
+            : `Email reminders aren't turned on yet (in-app & browser work) · Local time: ${d.localDay} ${d.localTime}`,
         );
       })
       .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [timezone]);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -95,7 +120,8 @@ export function SettingsView({
       await refreshProfile();
       await onTriggerSchedulerCheck();
       await onRefresh();
-      setFeedback('Settings saved to database and schedule synced.');
+      setFeedback('Settings saved!');
+      showToast({ message: 'Settings saved!' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save settings.');
     } finally {
@@ -141,14 +167,21 @@ export function SettingsView({
   };
 
   const handleExportJson = async () => {
-    const archive = await exportAllUserData(uid);
-    const blob = new Blob([JSON.stringify(archive, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `weekly-review-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    setError(null);
+    try {
+      const archive = await exportAllUserData(uid);
+      const blob = new Blob([JSON.stringify(archive, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `weekly-review-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setFeedback('Backup downloaded to your device.');
+      showToast({ message: 'Backup downloaded to your device.' });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to export backup.');
+    }
   };
 
   const handleDeleteAccount = async () => {
@@ -176,7 +209,7 @@ export function SettingsView({
       <div className="pb-5 border-b border-slate-200 dark:border-slate-800">
         <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">Settings</h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Manage your profile, Sunday reminder schedule, notification channels, theme, AI behavior, and data privacy.
+          Update your name, weekly reminder time, look & feel, AI style, and account data.
         </p>
       </div>
 
@@ -231,8 +264,8 @@ export function SettingsView({
         {/* Sunday Reminder Schedule & Notifications */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <h2 className="font-display text-lg font-semibold">Automatic Sunday Review Schedule</h2>
-            {smtpStatus && <span className="text-[11px] font-mono text-slate-500">{smtpStatus}</span>}
+            <h2 className="font-display text-lg font-semibold">Weekly Reminder Schedule</h2>
+            {smtpStatus && <span className="text-xs text-slate-500">{smtpStatus}</span>}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -292,7 +325,7 @@ export function SettingsView({
                 onChange={(e) => setEmailNotifications(e.target.checked)}
                 className="rounded accent-blue-600"
               />
-              <span>Email reminders (requires server SMTP credentials)</span>
+              <span>Email reminders (when email is set up on the server)</span>
             </label>
             <label className="flex items-center gap-2.5">
               <input
@@ -371,7 +404,7 @@ export function SettingsView({
               onChange={(e) => setAiEnabled(e.target.checked)}
               className="rounded accent-blue-600"
             />
-            <span>Automatically run AI Weekly Analysis when completing a review</span>
+            <span>Create an AI summary automatically when I finish a check-in</span>
           </label>
         </section>
 
@@ -379,25 +412,25 @@ export function SettingsView({
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors disabled:opacity-50"
+            className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors disabled:opacity-50"
           >
             <Save className="w-4 h-4" />
-            <span>{saving ? 'Saving...' : 'Save Preferences'}</span>
+            <span>{saving ? 'Saving...' : 'Save Changes'}</span>
           </button>
         </div>
       </form>
 
       {/* Data Export & Account Deletion */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
-        <h2 className="font-display text-lg font-semibold">Data Portability & Account</h2>
+        <h2 className="font-display text-lg font-semibold">Your Data & Account</h2>
         <div className="flex flex-wrap items-center justify-between gap-4">
           <button
             type="button"
             onClick={handleExportJson}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+            className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
           >
             <Download className="w-4 h-4" />
-            <span>Export Full JSON Archive</span>
+            <span>Download backup of my data</span>
           </button>
 
           {!confirmDelete ? (

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Download, FileSpreadsheet, Printer } from 'lucide-react';
 import { jsPDF } from 'jspdf';
+import { formatReviewStatus } from '../lib/labels';
 import { addDaysToIsoDate, formatWeekRange, getLocalDateTimeParts } from '../shared/weekUtils';
 import type {
   AiWeeklyInsight,
@@ -192,10 +193,10 @@ export function ReportsView({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800 no-print">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
-            Growth Reports
+            Print & Downloads
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Generate print-ready summaries, PDF dossiers, and CSV exports from your saved records.
+            Save a tidy PDF summary, download a spreadsheet, or print a copy for yourself.
           </p>
         </div>
 
@@ -203,44 +204,51 @@ export function ReportsView({
           <button
             type="button"
             onClick={handleExportPdf}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors"
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Download PDF</span>
+            <span>Download PDF summary</span>
           </button>
           <button
             type="button"
             onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>Export CSV</span>
+            <span>Download spreadsheet (CSV)</span>
           </button>
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Print Summary</span>
+            <span>Print page</span>
           </button>
         </div>
       </div>
 
       {/* Period Filter */}
-      <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 w-fit no-print">
-        {(['weekly', 'monthly', 'quarterly', 'annual'] as const).map((p) => (
+      <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 w-fit no-print overflow-x-auto max-w-full">
+        {(
+          [
+            { id: 'weekly', label: 'This week' },
+            { id: 'monthly', label: 'Last month' },
+            { id: 'quarterly', label: 'Last 3 months' },
+            { id: 'annual', label: 'Last year' },
+          ] as const
+        ).map((p) => (
           <button
-            key={p}
+            key={p.id}
             type="button"
-            onClick={() => setPeriod(p)}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md capitalize transition-colors ${
-              period === p
+            onClick={() => setPeriod(p.id)}
+            className={`min-h-[34px] px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              period === p.id
                 ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
                 : 'text-slate-600 dark:text-slate-400'
             }`}
           >
-            {p}
+            {p.label}
           </button>
         ))}
       </div>
@@ -249,11 +257,18 @@ export function ReportsView({
       <article className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-10 space-y-8">
         <header className="pb-6 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
-            <div className="text-xs font-mono text-slate-500 uppercase">
-              {period} Progress Report
+            <div className="text-xs text-slate-500">
+              {period === 'weekly'
+                ? 'This week'
+                : period === 'monthly'
+                  ? 'Last month'
+                  : period === 'quarterly'
+                    ? 'Last 3 months'
+                    : 'Last year'}{' '}
+              summary
             </div>
             <h2 className="mt-1 font-display text-2xl font-bold">
-              {profile.displayName} — Personal Growth Dossier
+              {profile.displayName} — Progress Summary
             </h2>
             <p className="mt-1 text-xs text-slate-500">
               Period: {cutoffDate} to {todayIso} · Timezone: {tz}
@@ -311,7 +326,7 @@ export function ReportsView({
                         {formatWeekRange(r.weekStart, r.weekEnd)}
                       </div>
                       <div className="font-mono tabular-nums text-xs text-slate-500">
-                        {r.status} · Rating {r.weeklyRating}/10 · Score {r.productivityScore}/100
+                        {formatReviewStatus(r.status)} · Rating {r.weeklyRating}/10 · Score {r.productivityScore}/100
                       </div>
                     </div>
                     {r.wentWell && (
